@@ -384,7 +384,10 @@ miniQMT 不可用时，服务端可以改为直接读取同一台机器上大QMT
    - 导出 `meta/sectors.json`（板块成份）、`meta/instruments.json`（品种信息）、`meta/divid_factors.json`（除权）；
      不导出交易日历（内置 `get_trading_calendar` 只有投研版大QMT 提供）；
    - 导出 `validation/<复权类型>/` 复权样本（front_ratio / back_ratio / front / back，QMT 原值）；
-   - 写 `status.json`（state 为 running / done / failed）和 `ready.json`（最近一次成功更新的交易日）；
+   - 写 `status.json`（state 为 running / done / failed）和 `ready.json`（最近一次成功更新的数据里最新一根日线的日期
+     `trade_date` 和完成时间 `finished_at`）；盘中执行时 `trade_date` 是当天尚未收盘的 K 线，也照常写入，
+     由 market-data 按 `finished_at` 判断当日 K 线是否已定稿（未定稿时只同步到上一交易日），
+     这样停更几天后在盘中补齐数据，流水线也能立即补到上一交易日；
    - 日线部分结束后，逐只调用 `download_history_data(代码, "Capital", "", "")` 下载股本表到 datadir
      （配置项 `FINANCIAL_TABLES`，实测沪深A股 5224 只约 66 秒）；结果记入 `status.json` 的 `financial` 字段，
      不影响 `state` 和 `ready.json`；

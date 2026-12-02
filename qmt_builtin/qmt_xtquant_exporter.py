@@ -16,7 +16,8 @@
     5. 导出 meta/sectors.json、meta/instruments.json（xtdata.get_instrument_detail 完整字段）、
        meta/divid_factors.json（xtdata.get_divid_factors，转为与内置版相同的列表格式）；
     6. 导出 validation/ 四种复权样本（xtdata.get_market_data_ex）；
-    7. 写 status.json（state=done/failed）；全部成功时再写 ready.json。盘中启动执行时当日 K 线未收盘，不写 ready.json；
+    7. 写 status.json（state=done/failed）；全部成功时再写 ready.json，trade_date 为最新一根日线的日期
+       （盘中执行时是当天未收盘的 K 线，由 market-data 按 finished_at 判断是否已定稿）；
     8. 日线部分结束后，xtdata.download_financial_data 逐只下载 FINANCIAL_TABLES 财务表到 datadir，
        结果只记入 status.json 的 financial 字段和日志，不改变 state，也不影响 ready.json。
 
@@ -196,26 +197,26 @@ def run_update(trigger):
 
 
 def finish_update(status, begin):
-    """写 status.json；成功时按是否已收盘决定写 ready.json 和标记"今天已执行"。
+    """写 status.json；成功时写 ready.json，在 SCHEDULE_TIME 之后启动时再标记"今天已执行"。
 
-    - 在 SCHEDULE_TIME 之前启动、且数据已到今天：当日 K 线尚未收盘，不写 ready.json，
-      也不标记今天已执行，保证当天的定时任务照常运行；
-    - 在 SCHEDULE_TIME 之前启动、数据只到上一交易日（如盘前启动）：上一交易日数据完整，写 ready.json；
-    - 在 SCHEDULE_TIME 之后启动：写 ready.json，并标记今天已执行。
+    ready.json 的 trade_date 是数据里最新一根日线的日期，盘中执行时就是当天尚未收盘的 K 线。
+    当日 K 线是否已收盘定稿由 market-data 按 finished_at 判断：未定稿时只同步到上一交易日，
+    这样停更几天后在盘中补齐数据，流水线也能立即补到上一交易日，不必等到盘后。
+    盘中执行不标记"今天已执行"，当天 SCHEDULE_TIME 的定时任务照常运行，收盘后再更新一次。
     """
     global _LAST_RUN_DATE
     today = datetime.date.today().strftime("%Y%m%d")
     after_schedule = status["started_at"][11:] >= SCHEDULE_TIME
-    intraday = status["ok"] and status.get("trade_date") == today and not after_schedule
     status["state"] = "done" if status["ok"] else "failed"
-    status["ready_written"] = status["ok"] and not intraday
+    status["ready_written"] = status["ok"]
     status["finished_at"] = now_text()
     status["seconds"] = round(time.time() - begin, 1)
     write_json("status.json", status)
     if status["ready_written"]:
         write_ready(status)
-    if intraday:
-        log("盘中执行：当日 K 线尚未收盘，不更新 ready.json，等待 {} 定时执行".format(SCHEDULE_TIME))
+    if status["ok"] and status.get("trade_date") == today and not after_schedule:
+        log("盘中执行：当日 K 线尚未收盘，ready.json 仍写入（由 market-data 判断只同步到上一交易日），"
+            "等待 {} 定时执行".format(SCHEDULE_TIME))
     if status["ok"] and after_schedule:
         _LAST_RUN_DATE = today
     log("===== 日线更新结束 state={} trade_date={} 用时 {}s =====".format(
@@ -260,7 +261,11 @@ def run_step(status, name, func):
 
 
 def write_ready(status):
-    """写"已更新好"标记；只在全部步骤成功时调用。"""
+    """写"已更新好"标记；只在全部步骤成功时调用。
+
+    trade_date 为最新一根日线的日期（可能是当天未收盘的 K 线），finished_at 为完成时间，供 market-data 判断
+    当日 K 线是否已收盘定稿。
+    """
     steps = status["steps"]
     ready = {
         "trade_date": status.get("trade_date", ""),
